@@ -12,11 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from nemo.collections.asr.models.msdd_models import NeuralDiarizer
-from nemo.collections.asr.models.configs.diarizer_config import MSDDParams
-from nemo.core.config import hydra_runner
+"""Wrapper around NeMo MSDD diarization inference with lightweight config validation.
+
+This module keeps the original Hydra entrypoint but structures runtime logic in classes,
+making the script easier to read, test and extend.
+"""
+
+from dataclasses import dataclass
+from typing import List
+
 import torch
-from omegaconf import OmegaConf
+from nemo.collections.asr.models.configs.diarizer_config import MSDDParams
+from nemo.collections.asr.models.msdd_models import NeuralDiarizer
+from nemo.core.config import hydra_runner
+from omegaconf import DictConfig, OmegaConf
+
 torch.backends.cuda.preferred_linalg_library("magma")
 
 """
@@ -30,21 +40,50 @@ python multiscale_diar_decoder_infer.py --config-path='../conf/inference' --conf
 """
 
 
+@dataclass
+class MSDDConfigCheck:
+    """Validation result for the `diarizer.msdd_model.parameters` block."""
+
+    loaded_keys: List[str]
+    expected_keys: List[str]
+    missing_keys: List[str]
+
+
+class DiarizationRunner:
+    """Runs config checks and launches `NeuralDiarizer` inference."""
+
+    def __init__(self, cfg: DictConfig):
+        self.cfg = cfg
+
+    def validate_msdd_parameters(self) -> MSDDConfigCheck:
+        """Checks that required MSDD keys exist in runtime config."""
+        msdd_parameters = self.cfg.diarizer.msdd_model.parameters
+        loaded_keys = sorted(list(msdd_parameters.keys()))
+        expected_keys = sorted(list(MSDDParams.__dataclass_fields__.keys()))
+        missing_keys = sorted([key for key in expected_keys if key not in msdd_parameters])
+        return MSDDConfigCheck(loaded_keys=loaded_keys, expected_keys=expected_keys, missing_keys=missing_keys)
+
+    def log_msdd_check(self, check: MSDDConfigCheck) -> None:
+        """Prints compact diagnostics for faster config troubleshooting."""
+        print("[DEBUG] Loaded msdd_model.parameters:")
+        print(OmegaConf.to_yaml(self.cfg.diarizer.msdd_model.parameters, resolve=True))
+        print(f"[DEBUG] Loaded msdd_model.parameters keys: {check.loaded_keys}")
+        print(f"[DEBUG] Expected MSDDParams keys (NeMo schema): {check.expected_keys}")
+        print(f"[DEBUG] Missing required MSDD parameters: {check.missing_keys}")
+
+    def run(self) -> None:
+        """Executes full diarization pipeline."""
+        check = self.validate_msdd_parameters()
+        self.log_msdd_check(check)
+
+        diarizer_model = NeuralDiarizer(cfg=self.cfg).to(self.cfg.device)
+        diarizer_model.diarize()
+
+
 @hydra_runner(config_path="../conf/inference", config_name="diar_infer_telephonic.yaml")
-def main(cfg):
-    msdd_parameters = cfg.diarizer.msdd_model.parameters
-    loaded_keys = sorted(list(msdd_parameters.keys()))
-    expected_keys = sorted(list(MSDDParams.__dataclass_fields__.keys()))
-    missing_keys = sorted([key for key in expected_keys if key not in msdd_parameters])
-
-    print("[DEBUG] Loaded msdd_model.parameters:")
-    print(OmegaConf.to_yaml(msdd_parameters, resolve=True))
-    print(f"[DEBUG] Loaded msdd_model.parameters keys: {loaded_keys}")
-    print(f"[DEBUG] Expected MSDDParams keys (NeMo schema): {expected_keys}")
-    print(f"[DEBUG] Missing required MSDD parameters: {missing_keys}")
-
-    diarizer_model = NeuralDiarizer(cfg=cfg).to(cfg.device)
-    diarizer_model.diarize()
+def main(cfg: DictConfig):
+    """Hydra entrypoint."""
+    DiarizationRunner(cfg).run()
 
 
 if __name__ == '__main__':
